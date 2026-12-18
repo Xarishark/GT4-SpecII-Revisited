@@ -176,6 +176,27 @@ class Lobbies(unittest.TestCase):
         self.assertEqual(self.directory.snapshot({"game": ["gt3r"]})["lobby_count"], 1)
         self.assertEqual(self.directory.snapshot({"game": ["gt9"]})["lobby_count"], 0)
 
+    def test_one_relay_however_written(self):
+        # 1.0.0-rc1 sends the relay as the player typed it, later builds without the default port: each finds the other's.
+        self.send(d.PUBLISH, lobby("NEWHOSTA", relay="relay.gtmods.site"))
+        self.send(d.PUBLISH, lobby("OLDHOSTA", relay="Relay.GTMods.site:47631"))
+        self.send(d.PUBLISH, lobby("OTHERPRT", relay="relay.gtmods.site:5000"))
+        text = d._string
+        for asked in ("relay.gtmods.site:47631", "relay.gtmods.site", " RELAY.gtmods.site "):
+            reply = self.send(d.BROWSE, text(asked) + text("") + struct.pack("<H", 0))
+            self.assertEqual(reply[5], d.LISTINGS)
+            self.assertEqual(struct.unpack("<H", reply[14:16])[0], 2)
+            self.assertIn(b"NEWHOSTA", reply)
+            self.assertIn(b"OLDHOSTA", reply)
+            self.assertNotIn(b"OTHERPRT", reply)
+        self.assertEqual(self.directory.snapshot({"relay": ["relay.gtmods.site:47631"]})["lobby_count"], 2)
+        rows = {row["code"]: row for row in self.directory.snapshot({})["lobbies"]}
+        self.assertEqual(rows["OLDHOSTA"]["join_link"], "gt4specii://join/OLDHOSTA?server=relay.gtmods.site")
+        self.assertEqual(d.relay_name("[::1]:47631"), "[::1]:47631")
+        # A host's withdraw finds its lobby however it writes the relay.
+        self.send(d.WITHDRAW, text("relay.gtmods.site:47631") + text("NEWHOSTA"))
+        self.assertNotIn("NEWHOSTA", {row["code"] for row in self.directory.snapshot({})["lobbies"]})
+
     def test_browse_lists_only_the_same_game(self):
         self.send(d.PUBLISH, lobby("SPEC2AAA"))
         self.send(d.PUBLISH, lobby("GT4RAAAA", "gt4r", disc="gt4-specii"))  # (even one with the same disc id)

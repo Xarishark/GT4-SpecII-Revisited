@@ -62,6 +62,20 @@ BOARD_TUNES = ("", "stock", "tuned")
 BOARD_REPLY_LIMIT = 1300  # (below the game's 1400-byte receive buffer, as LISTINGS)
 
 
+RELAY_PORT = 47631
+
+
+def relay_name(text: str) -> str:
+    """A relay as the directory knows it: lower case, without the default port. Players write one relay several ways
+    ("relay.gtmods.site:47631", "Relay.GTMods.site"; builds from 1.0.1 drop the default port themselves) and each
+    browses with its own text: written one way here, a lobby is found by all of them. An [IPv6]:port keeps its port."""
+    name = text.strip().lower()
+    suffix = ":%d" % RELAY_PORT
+    if name.endswith(suffix) and name.count(":") == 1:
+        name = name[: -len(suffix)]
+    return name
+
+
 def make_ticket(player: str, course: str, car: str, now: float) -> str:
     """A race ticket, asked for at a race's start: "<issued ms>.<nonce>.<mac>", signed with the scores key for this player,
     track and car (the website's SpecIITicket checks it). An upload needs one, used once and older than its laps."""
@@ -272,7 +286,7 @@ class Directory:
         try:
             r = Reader(data[14:])
             if kind == PUBLISH:
-                relay = r.string(96).strip().lower()
+                relay = relay_name(r.string(96))
                 code = r.string(16).strip().upper()
                 name = r.string(32).strip()
                 disc = r.string(80).strip()
@@ -325,14 +339,14 @@ class Directory:
                 status, rank, text = self._submit_time(r, addr)
                 self._reply(sock, addr, TIME_RESULT, cookie, struct.pack("<BH", status, rank) + _string(text[:120]))
             elif kind == WITHDRAW:
-                relay, code = r.string(96).strip().lower(), r.string(16).strip().upper()
+                relay, code = relay_name(r.string(96)), r.string(16).strip().upper()
                 with self.lock:
                     old = self.rows.get((relay, code))
                     if old and old["owner"] == self._host(addr):
                         self.rows.pop((relay, code), None)
                 self._reply(sock, addr, ACK, cookie)
             else:
-                relay, disc, offset = r.string(96).strip().lower(), r.string(80).strip(), r.u16()
+                relay, disc, offset = relay_name(r.string(96)), r.string(80).strip(), r.u16()
                 game = optional_game(r)
                 with self.lock:
                     now = time.time()
@@ -359,7 +373,7 @@ class Directory:
             self._reply(sock, addr, ERROR, cookie, _string("Invalid directory request"))
 
     def snapshot(self, query: dict) -> dict:
-        relay = query.get("relay", [""])[0].strip().lower()
+        relay = relay_name(query.get("relay", [""])[0])
         disc = query.get("disc", [""])[0].strip()
         game = query.get("game", [""])[0].strip().lower()  # "" or "all": every game's
         if game == "all":
