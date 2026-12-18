@@ -142,3 +142,46 @@ class BestLaps(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def lobby(code, game=None, relay="gtmods.site", disc="gt4-specii"):
+    text = d._string
+    body = (text(relay) + text(code) + text("Host " + code) + text(disc) + text("tsukuba") + text("Tsukuba") +
+            bytes((1,)) + text("Host") + bytes((0, 0)) + bytes((6, 0)))
+    return body + (text(game) if game is not None else b"")
+
+
+class Lobbies(unittest.TestCase):
+    def setUp(self):
+        self.directory, self.sock = d.Directory(), Sock()
+
+    def send(self, kind, body):
+        cookie = self.directory._cookie(ADDR, int(d.time.time() // 30))
+        self.directory.rate.clear()
+        self.directory.handle(self.sock, d.Directory._packet(kind, cookie, body).ljust(1200, b"\0"), ADDR)
+        return self.sock.sent[-1]
+
+    def test_games(self):
+        self.assertEqual(self.send(d.PUBLISH, lobby("SPEC2AAA"))[5], d.ACK)  # an older SpecII: no game, zero padding
+        self.assertEqual(self.send(d.PUBLISH, lobby("GT3RAAAA", "gt3r", "146.71.78.43", "gt3"))[5], d.ACK)
+        self.assertEqual(self.send(d.PUBLISH, lobby("GT4RAAAA", "gt4r", disc="gt4"))[5], d.ACK)
+        self.assertEqual(self.send(d.PUBLISH, lobby("NOPEAAAA", "gt5r"))[5], d.ERROR)
+        rows = {row["code"]: row for row in self.directory.snapshot({})["lobbies"]}
+        self.assertEqual(set(rows), {"SPEC2AAA", "GT3RAAAA", "GT4RAAAA"})
+        self.assertEqual(rows["SPEC2AAA"]["game"], "GT4 SpecII Revisited")
+        self.assertEqual(rows["SPEC2AAA"]["join_link"], "gt4specii://join/SPEC2AAA?server=gtmods.site")
+        self.assertEqual(rows["GT3RAAAA"]["game"], "GT3-Revisited")
+        self.assertEqual(rows["GT3RAAAA"]["join_link"], "gt3r://join/GT3RAAAA?server=146.71.78.43")
+        self.assertEqual((rows["GT4RAAAA"]["game"], rows["GT4RAAAA"]["game_id"]), ("GT4-Revisited", "gt4r"))
+        self.assertEqual(self.directory.snapshot({"game": ["gt3r"]})["lobby_count"], 1)
+        self.assertEqual(self.directory.snapshot({"game": ["gt9"]})["lobby_count"], 0)
+
+    def test_browse_lists_only_the_same_game(self):
+        self.send(d.PUBLISH, lobby("SPEC2AAA"))
+        self.send(d.PUBLISH, lobby("GT4RAAAA", "gt4r", disc="gt4-specii"))  # (even one with the same disc id)
+        text = d._string
+        for game, code in ((None, b"SPEC2AAA"), ("gt4r", b"GT4RAAAA")):
+            reply = self.send(d.BROWSE, text("") + text("") + struct.pack("<H", 0) + (text(game) if game else b""))
+            self.assertEqual(reply[5], d.LISTINGS)
+            self.assertEqual(struct.unpack("<HHB", reply[14:19]), (1, 0, 1))
+            self.assertIn(code, reply)

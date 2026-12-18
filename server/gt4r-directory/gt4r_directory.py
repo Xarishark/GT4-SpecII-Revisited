@@ -31,6 +31,23 @@ ALLOW_ORIGIN = os.environ.get("GT4R_API_ORIGIN", "https://gtmods.site")
 TTL = 20.0
 PAGE_SIZE = 8
 MAX_LOBBIES = 2000
+# The games whose lobbies are listed: the id a game sends (after a lobby's racing byte in PUBLISH, after the offset in BROWSE),
+# its name on the website and its join links' scheme. GT4 SpecII Revisited's builds before 1.0.1 send none: theirs.
+GAMES = {
+    "gt3r": ("GT3-Revisited", "gt3r"),
+    "gt4r": ("GT4-Revisited", "gt4r"),
+    "gt4r-specii": ("GT4 SpecII Revisited", "gt4specii"),
+}
+DEFAULT_GAME = "gt4r-specii"
+
+
+def optional_game(r: "Reader") -> str:
+    """The game id at the end of a request ("" past its end or in its zero padding: SpecII); ValueError for one not listed."""
+    game = r.string(24).strip().lower() if r.pos < len(r.body) else ""
+    game = game or DEFAULT_GAME
+    if game not in GAMES:
+        raise ValueError("unknown game")
+    return game
 # The website's server on this machine, which keeps the best laps; without the key none are taken.
 SCORES_URL = os.environ.get("GT4R_SCORES_URL", "http://127.0.0.1:8090/api/v1/specii/times")
 SCORES_KEY = os.environ.get("GT4R_SCORES_KEY", "")
@@ -269,6 +286,7 @@ class Directory:
                     players.append({"name": r.string(32).strip(), "position": r.u8(), "lap": r.u8()})
                 limit = r.u8()
                 racing = bool(r.u8())
+                game = optional_game(r)
                 if not relay or len(code) < 4 or len(code) > 16 or not disc or not 2 <= limit <= 16:
                     raise ValueError("invalid lobby")
                 key = (relay, code)
@@ -281,7 +299,7 @@ class Directory:
                     self.rows[key] = {
                         "relay": relay, "code": code, "name": name or "Lobby", "disc": disc,
                         "track": track, "track_name": track_name, "players": players,
-                        "player_limit": limit, "racing": racing, "owner": self._host(addr), "updated": now,
+                        "player_limit": limit, "racing": racing, "game": game, "owner": self._host(addr), "updated": now,
                     }
                     if len(self.rows) > MAX_LOBBIES:
                         oldest = min(self.rows, key=lambda k: self.rows[k]["updated"])
@@ -315,11 +333,12 @@ class Directory:
                 self._reply(sock, addr, ACK, cookie)
             else:
                 relay, disc, offset = r.string(96).strip().lower(), r.string(80).strip(), r.u16()
+                game = optional_game(r)
                 with self.lock:
                     now = time.time()
                     self.rows = {k: v for k, v in self.rows.items() if now - v["updated"] < TTL}
                     rows = [v for v in self.rows.values() if (not relay or v["relay"] == relay) and
-                            (not disc or v["disc"] == disc)]
+                            (not disc or v["disc"] == disc) and v["game"] == game]
                 rows.sort(key=lambda x: (x["racing"], x["name"].casefold(), x["code"]))
                 total = len(rows)
                 page = rows[offset:offset + PAGE_SIZE]
@@ -342,6 +361,9 @@ class Directory:
     def snapshot(self, query: dict) -> dict:
         relay = query.get("relay", [""])[0].strip().lower()
         disc = query.get("disc", [""])[0].strip()
+        game = query.get("game", [""])[0].strip().lower()  # "" or "all": every game's
+        if game == "all":
+            game = ""
         try:
             offset = max(0, int(query.get("offset", ["0"])[0]))
             limit = min(PAGE_SIZE, max(1, int(query.get("limit", [str(PAGE_SIZE)])[0])))
@@ -351,16 +373,16 @@ class Directory:
             now = time.time()
             self.rows = {k: v for k, v in self.rows.items() if now - v["updated"] < TTL}
             rows = [dict(v) for v in self.rows.values() if (not relay or v["relay"] == relay) and
-                    (not disc or v["disc"] == disc)]
+                    (not disc or v["disc"] == disc) and (not game or v["game"] == game)]
         rows.sort(key=lambda x: (x["racing"], x["name"].casefold(), x["code"]))
         total = len(rows)
-        public = [{k: v for k, v in row.items() if k not in ("owner", "updated", "players")} | {
+        public = [{k: v for k, v in row.items() if k not in ("owner", "updated", "players", "game")} | {
             "players": [{"name": p["name"], "position": p["position"] or None, "lap": p["lap"] or None}
                         for p in row["players"]],
-            "player_count": len(row["players"]), "game": "GT4 SpecII Revisited",
-            "join_link": "gt4specii://join/" + row["code"] + "?server=" + quote(row["relay"], safe="")}
+            "player_count": len(row["players"]), "game": GAMES[row["game"]][0], "game_id": row["game"],
+            "join_link": GAMES[row["game"]][1] + "://join/" + row["code"] + "?server=" + quote(row["relay"], safe="")}
                   for row in rows[offset:offset+limit]]
-        return {"game": "GT4 SpecII Revisited", "lobby_count": total,
+        return {"game": GAMES.get(game, ("Unknown game",))[0] if game else "All games", "lobby_count": total,
                 "player_count": sum(len(row["players"]) for row in rows),
                 "offset": offset, "limit": limit, "lobbies": public}
 
@@ -407,7 +429,10 @@ class HttpHandler(http.server.BaseHTTPRequestHandler):
         if parsed.path == "/healthz":
             payload = {"ok": True, "service": "gt4r-directory"}
         elif parsed.path in ("/api/v1/lobbies", "/api/v1/stats"):
-            payload = directory.snapshot(parse_qs(parsed.query))
+            query = parse_qs(parsed.query)
+            if parsed.path.endswith("/stats"):
+                query.setdefault("game", [DEFAULT_GAME])  # (SpecII's page and bot read it: SpecII's alone unless asked)
+            payload = directory.snapshot(query)
             if parsed.path.endswith("/stats"):
                 payload = {k: payload[k] for k in ("game", "lobby_count", "player_count")}
         else:

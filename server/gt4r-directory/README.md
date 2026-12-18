@@ -24,10 +24,17 @@ The app can point its UDP directory client at a different hostname using `GT4R_D
 
 The sample Nginx mapping exposes these at `https://gtmods.site/specii/api/v1/...`:
 
-* `GET /stats` — `game`, `lobby_count`, and `player_count`.
+* `GET /stats` — `game`, `lobby_count`, and `player_count`: GT4 SpecII Revisited's lobbies unless `?game=` names another
+  (`gt3r`, `gt4r`, `gt4r-specii`, or `all`).
 * `GET /lobbies` — summary plus lobby records containing relay, session code, lobby/host name, disc id, track label and
   display name, player names/count, current player position and lap during races, player limit, and whether the lobby is racing.
-  Each record also has a `join_link` (`gt4specii://join/...`) for browsers where the game URI scheme is registered.
+  Each record also has its `game` (GT3-Revisited, GT4-Revisited or GT4 SpecII Revisited), `game_id` (`gt3r`, `gt4r`,
+  `gt4r-specii`) and a `join_link` in that game's scheme (`gt3r://`, `gt4r://`, `gt4specii://join/...`) for browsers where
+  it is registered. Every game's lobbies by default; `?game=<id>` for one game's.
+
+Games: a PUBLISH may end with the game id (a string after the racing byte), a BROWSE too (after the offset). A request
+without one is GT4 SpecII Revisited's (its builds before the id was added). A game's browser lists only its own game's
+lobbies; an id not listed above is refused.
 
 Both endpoints accept optional `relay`, `disc`, `offset`, and `limit` query parameters. `limit` is capped at eight. Replies
 are JSON with `Cache-Control: no-store`. For example:
